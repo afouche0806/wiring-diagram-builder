@@ -1,28 +1,58 @@
 import React from 'react';
-import { ZoomIn, ZoomOut } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Crosshair, Hand, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
-const MIN = 0.2;
-const MAX = 3;
-const STEP = 0.15;
+const iconButton = "inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-600 transition hover:bg-slate-100 hover:text-slate-900";
 
-export default function ZoomControls({ zoom, setZoom }) {
-  const clamp = (z) => Math.min(MAX, Math.max(MIN, Math.round(z * 100) / 100));
+export default function ZoomControls({
+  zoom,
+  onZoomOut,
+  onZoomIn,
+  onResetZoom,
+  onFit,
+  onCenter,
+  panMode,
+  onTogglePan
+}) {
   return (
-    <div className="absolute bottom-4 right-4 z-30 flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 shadow-md">
-      <Button variant="ghost" size="icon" onClick={() => setZoom(clamp(zoom - STEP))} title="Zoom out">
-        <ZoomOut className="h-4 w-4" />
-      </Button>
+    <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">
       <button
-        onClick={() => setZoom(1)}
-        className="min-w-[3rem] rounded-md px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
-        title="Reset to 100%"
+        type="button"
+        onClick={onTogglePan}
+        title="Pan tool (or hold Space and drag)"
+        aria-label="Pan tool"
+        aria-pressed={panMode}
+        className={cn(iconButton, panMode && "bg-slate-900 text-white hover:bg-slate-800 hover:text-white")}
+      >
+        <Hand className="h-4 w-4" />
+      </button>
+
+      <span className="mx-0.5 h-5 w-px bg-slate-200" />
+
+      <button type="button" onClick={onFit} title="Fit diagram to view" aria-label="Fit diagram to view" className={iconButton}>
+        <Maximize2 className="h-4 w-4" />
+      </button>
+      <button type="button" onClick={onCenter} title="Centre diagram in view" aria-label="Centre diagram in view" className={iconButton}>
+        <Crosshair className="h-4 w-4" />
+      </button>
+
+      <span className="mx-0.5 h-5 w-px bg-slate-200" />
+
+      <button type="button" onClick={onZoomOut} title="Zoom out" aria-label="Zoom out" className={iconButton}>
+        <ZoomOut className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={onResetZoom}
+        title="Reset zoom to 100%"
+        aria-label={`Current zoom ${Math.round(zoom * 100)}%. Reset to 100%`}
+        className="h-8 min-w-[3.25rem] rounded-md px-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
       >
         {Math.round(zoom * 100)}%
       </button>
-      <Button variant="ghost" size="icon" onClick={() => setZoom(clamp(zoom + STEP))} title="Zoom in">
+      <button type="button" onClick={onZoomIn} title="Zoom in" aria-label="Zoom in" className={iconButton}>
         <ZoomIn className="h-4 w-4" />
-      </Button>
+      </button>
     </div>
   );
 }

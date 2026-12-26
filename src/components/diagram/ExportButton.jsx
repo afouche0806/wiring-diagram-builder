@@ -5,9 +5,10 @@ import { Download, FileImage, FileText, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/components/ui/use-toast';
-import { NODE_W, NODE_H } from '@/components/diagram/componentLibrary';
+import { NODE_W, NODE_H, componentMap, nodeSize } from '@/components/diagram/componentLibrary';
+import { getFooterRect } from '@/components/diagram/DiagramFooter';
 
-const PAD = 60;
+const PAD = 90;
 
 /**
  * @typedef {Object} Node
@@ -30,7 +31,7 @@ const PAD = 60;
  * @param {Line[]} props.lines
  * @param {string} props.title
  */
-export default function ExportButton({ canvasRef, nodes, lines, title }) {
+export default function ExportButton({ canvasRef, nodes, lines, labels = [], title, info = {} }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(null);
 
@@ -48,6 +49,19 @@ export default function ExportButton({ canvasRef, nodes, lines, title }) {
     document.body.appendChild(clone);
 
     try {
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+      await Promise.all(
+        Array.from(clone.querySelectorAll('img')).map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise((resolve) => {
+                img.onload = resolve;
+                img.onerror = resolve;
+              })
+        )
+      );
       const full = await html2canvas(clone, {
         scale: 2,
         backgroundColor: '#ffffff',
@@ -57,16 +71,46 @@ export default function ExportButton({ canvasRef, nodes, lines, title }) {
 
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const n of nodes) {
+        const comp = componentMap?.[n.type];
+        const size = comp
+          ? nodeSize(comp, n.rotation)
+          : { w: n.width ?? NODE_W, h: n.height ?? NODE_H };
+        const w = size.w;
+        const h = size.h;
         minX = Math.min(minX, n.x);
         minY = Math.min(minY, n.y);
-        maxX = Math.max(maxX, n.x + NODE_W);
-        maxY = Math.max(maxY, n.y + NODE_H);
+        maxX = Math.max(maxX, n.x + w);
+        maxY = Math.max(maxY, n.y + h);
       }
       for (const l of lines || []) {
         minX = Math.min(minX, l.x1, l.x2);
         minY = Math.min(minY, l.y1, l.y2);
         maxX = Math.max(maxX, l.x1, l.x2);
         maxY = Math.max(maxY, l.y1, l.y2);
+      }
+      for (const label of labels || []) {
+        const labelW = Math.min(240, Math.max(24, (label.text?.length || 0) * 7 + 8));
+        minX = Math.min(minX, label.x);
+        minY = Math.min(minY, label.y);
+        maxX = Math.max(maxX, label.x + labelW);
+        maxY = Math.max(maxY, label.y + 24);
+      }
+      if (nodes.length > 0) {
+        const contentBounds = {
+          minX,
+          minY,
+          maxX,
+          maxY,
+          width: Math.max(1, maxX - minX),
+          height: Math.max(1, maxY - minY),
+          centerX: (minX + maxX) / 2,
+          centerY: (minY + maxY) / 2
+        };
+        const footer = getFooterRect(contentBounds, info, title);
+        minX = Math.min(minX, footer.left);
+        minY = Math.min(minY, footer.top);
+        maxX = Math.max(maxX, footer.left + footer.width);
+        maxY = Math.max(maxY, footer.top + footer.height);
       }
       minX -= PAD; minY -= PAD; maxX += PAD; maxY += PAD;
       const bw = maxX - minX;

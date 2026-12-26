@@ -11,7 +11,9 @@
       "enum": [
         "hvac",
         "electrical",
-        "mixed"
+        "mixed",
+        "layout",
+        "plumbing"
       ],
       "default": "hvac",
       "title": "Category"

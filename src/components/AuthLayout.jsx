@@ -5,8 +5,15 @@ export default function AuthLayout({ icon: Icon, title, subtitle, footer, childr
     <div className="min-h-screen flex items-center justify-center bg-background px-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-10">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-primary mb-4">
-            <Icon className="w-7 h-7 text-primary-foreground" aria-hidden="true" />
+          <div className="relative inline-flex mb-4">
+            <img
+              src="/branding/logo-mark.png"
+              alt="Wiring Diagram Builder"
+              className="h-16 w-16 rounded-2xl shadow-md ring-1 ring-slate-900/10"
+            />
+            <span className="absolute -bottom-1 -right-1 inline-flex h-6 w-6 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm ring-2 ring-background">
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
           </div>
           <h1 className="text-3xl font-bold tracking-tight text-foreground">{title}</h1>
           {subtitle && <p className="text-muted-foreground mt-2">{subtitle}</p>}

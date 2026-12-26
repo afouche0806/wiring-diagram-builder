@@ -17,7 +17,12 @@ const AuthenticatedApp = () => {
   // Show loading spinner while checking app public settings or auth
   if (isLoadingPublicSettings || isLoadingAuth) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center">
+      <div className="fixed inset-0 flex flex-col items-center justify-center gap-4 bg-slate-50">
+        <img
+          src="/branding/app-icon.png"
+          alt="Wiring Diagram Builder"
+          className="h-16 w-16 rounded-2xl shadow-sm ring-1 ring-slate-900/10"
+        />
         <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
       </div>
     );
@@ -41,6 +46,8 @@ const AuthenticatedApp = () => {
       <Route path="/" element={<Home />} />
       <Route path="/archive" element={<Archive />} />
       <Route path="/editor" element={<DiagramEditor key="new" />} />
+      <Route path="/layout" element={<DiagramEditor key="layout" initialCategory="layout" />} />
+      <Route path="/plumbing" element={<DiagramEditor key="plumbing" initialCategory="plumbing" />} />
       <Route path="/editor/:diagramId" element={<DiagramEditor key="edit" />} />
       <Route path="*" element={<PageNotFound />} />
     </Routes>

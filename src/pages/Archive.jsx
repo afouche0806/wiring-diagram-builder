@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { base44 } from '@/api/base44Client';
+import { listDiagrams, updateDiagram, deleteDiagram } from '@/lib/diagramStore';
 import { Button } from '@/components/ui/button';
 import { ArchiveRestore, Trash2, Pencil, Archive as ArchiveIcon, ArrowLeft } from 'lucide-react';
 import { CATEGORY_STYLE } from '@/lib/categoryStyle';
@@ -14,21 +14,23 @@ export default function Archive() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    base44.entities.WiringDiagram
-      .list('-created_date', 100)
+    listDiagrams(100)
       .then((all) => setArchived(all.filter((d) => d.archived && !d.is_template)))
+      .catch((err) => {
+        toast({ title: 'Could not load archive', description: err.message, variant: 'destructive' });
+      })
       .finally(() => setLoading(false));
   }, []);
 
   const handleRestore = async (id) => {
-    await base44.entities.WiringDiagram.update(id, { archived: false });
+    await updateDiagram(id, { archived: false });
     setArchived((d) => d.filter((x) => x.id !== id));
     toast({ title: 'Project restored to dashboard' });
   };
 
   const handleDelete = async (id) => {
     if (!confirm('Delete this diagram permanently?')) return;
-    await base44.entities.WiringDiagram.delete(id);
+    await deleteDiagram(id);
     setArchived((d) => d.filter((x) => x.id !== id));
     toast({ title: 'Diagram deleted' });
   };
@@ -70,7 +72,7 @@ export default function Archive() {
                       <Icon className="h-5 w-5" style={{ color: style.color }} />
                     </div>
                     <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide', style.bg, style.text)}>
-                      {d.category}
+                      {style.label || d.category}
                     </span>
                   </div>
                   <h3 className="mt-4 truncate text-base font-semibold text-slate-900">{d.title}</h3>

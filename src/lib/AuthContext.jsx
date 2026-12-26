@@ -19,6 +19,18 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const checkAppState = async () => {
+    // Standalone/offline builds have no Base44 app id. Skip all network auth checks
+    // so the app opens straight into local storage without a backend server.
+    if (!appParams.appId || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setAppPublicSettings(null);
+      setAuthError(null);
+      setIsLoadingPublicSettings(false);
+      setIsLoadingAuth(false);
+      setIsAuthenticated(false);
+      setAuthChecked(true);
+      return;
+    }
+
     try {
       setIsLoadingPublicSettings(true);
       setAuthError(null);

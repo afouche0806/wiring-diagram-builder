@@ -1,77 +1,90 @@
-# Base44 Project
+# Wiring Diagram Builder (Base44)
 
-Use this repository to run and edit the app locally, then publish changes back through Base44.
+A web app for building HVAC and electrical wiring diagrams (drag-and-drop components, routed wires, export/save). Built with React + Vite and runs with Base44 (local backend via `base44 dev` or hosted backend in remote mode).
 
-**Important:** To sync changes automatically to Base44, this project must be connected to a remote Git repository (e.g., GitHub).
+## What’s in this repo
 
-## Recent Updates
-- Added extra connection points (Terminal 'E') to:
-  - All compressors (rotary, single-phase, 3-phase).
-  - All switches (light switch, 2-way switch, dimmer switch, LP/HP switches).
-  - Lights.
-  - Solar panels.
+- `src/` — frontend (diagram editor, palette, canvas)
+- `base44/` — Base44 app config (e.g. `config.jsonc`, `env.jsonc`)
+- Key editor files: `src/pages/DiagramEditor.jsx`, `src/components/diagram/*` (routing, symbols, toolbar, palette, footer, diagram info dialog)
 
-## Setup & Deployment
+## Recent / notable editor behavior
 
-1. **Initialize Git Remote:** If not already configured, add a remote repository:
-   ```bash
-   git remote add origin <your-repository-url>
-   git push -u origin main
-   ```
-2. **Commit and Push:** Commit your local changes and push to your remote repository.
-3. **Publish via Dashboard:** Once pushed, open the Base44 dashboard:
-   ```bash
-   base44 dashboard open
-   ```
-   Then click **Publish** in the dashboard.
+- **Canvas snapping:** components snap to a 24px grid on placement and while dragging; nodes are clamped to the canvas.
+- **No overlapping components:** placement is blocked if it would overlap another component (small padding); dragging blocks moves that would overlap (live).
+- **Wires:** terminal-to-terminal wires are routed around components and drawn as **orthogonal paths with rounded corner fillets** (schematic-friendly). Routing tries to avoid passing through parts.
+- **Touch/Android:** node dragging uses touch handlers; while dragging the canvas scroll is prevented so nodes can be moved on touch devices (browser behavior can vary).
+- **Diagram info block:** click the footer block (or the toolbar **Diagram info** button) to set the company/business name, company details, contact no., diagram info and logo. Long business names, titles and details wrap instead of being clipped, and the footer height expands to fit the content.
+- **Saving/export:** use in-app Save/Export actions (toolbar). PNG/PDF exports crop to diagram bounds including the full footer, wait for fonts and logos before capture, and render the complete company/business name without bottom clipping. See `FUTURE_UPDATES.md` for other export follow-ups.
 
 ## Prerequisites
 
-1. Clone the repository using the project's Git URL.
-2. Navigate to the project directory.
-3. Install dependencies: `npm install`.
-4. Install the Base44 CLI: `npm install -g base44@latest`.
-5. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/) — the local Base44 backend runs on it.
+1. Clone the repository and `cd` into it.
+2. Install dependencies: `npm install`
+3. Install the Base44 CLI: `npm install -g base44@latest`
+4. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/) (required for local Base44 backend).
 
-Run `base44 --help` (or see the [CLI reference](https://docs.base44.com/developers/references/cli/commands/introduction)) for the full command surface.
+Useful: `base44 --help` and [CLI reference](https://docs.base44.com/developers/references/cli/commands/introduction).
 
-## Run Locally
+## Run locally (recommended)
 
-Three commands, from the project root:
+From the project root:
 
 ```bash
-base44 login   # one-time per machine
-base44 link    # one-time per clone
-base44 dev     # local backend + frontend together
+base44 login   # once per machine
+base44 link    # once per clone (writes base44/.app.jsonc, gitignored)
+base44 dev     # runs local backend + frontend (per repo config)
 ```
 
-Open the frontend URL that `base44 dev` prints (typically `http://localhost:5173`).
+Open the URL printed by `base44 dev` (commonly `http://localhost:5173`).
 
-Notes:
+Important notes:
 
-- **Every fresh clone needs `base44 link`.** It writes `base44/.app.jsonc` (the app-id pointer), which is deliberately gitignored. Your app id is in the Builder URL (`app.base44.com/apps/<id>/...`); `base44 link --help` shows the non-interactive flags.
-- **`base44 dev` runs the frontend for you** (via `site.serveCommand` in this repo's `base44/config.jsonc`) — never run `npm run dev` yourself: alone it serves a UI with no backend behind it (`[base44] Proxy not enabled`, every `/api` call fails), and alongside `base44 dev` the second Vite silently takes the next port and you end up looking at the wrong one.
-- **The app must be published at least once for the UI to load under `base44 dev`.** The frontend boots by fetching app settings from the hosted app; before the first publish that fails and every page redirects to login. The local API works regardless.
-- Entities, functions, and auth run locally — entity data is **in-memory only**, wiped when `base44 dev` restarts. Everything else (Core integrations, OAuth login) is forwarded to your deployed app. Full breakdown: [Local development overview](https://docs.base44.com/developers/backend/overview/local-dev/local-development-overview).
+- Every fresh clone needs `base44 link`. Your app id is in the Builder URL (`app.base44.com/apps/<id>/...`); see `base44 link --help`.
+- This repo is configured so `base44 dev` runs the frontend (`base44/config.jsonc` `site.serveCommand`). Do **not** run `npm run dev` alone expecting full functionality, and avoid running it alongside `base44 dev` on conflicting ports.
+- A published app may be required for the frontend to load correctly in some local-dev flows; local entity data is often in-memory and resets when the local backend restarts. See [Local development overview](https://docs.base44.com/developers/backend/overview/local-dev/local-development-overview).
 
-## Frontend Only, Hosted Backend
-
-To work on just the frontend against your app's live hosted backend:
+## Frontend only, against hosted backend
 
 ```bash
 base44 dev --remote
 ```
 
-⚠️ In this mode writes go to your app's **production data** — plain `base44 dev` keeps everything local.
+⚠️ Writes go to your app’s **production** data. Use with care.
 
-## Docs & Support
+## Install / open offline (PWA)
 
-GitHub integration: [https://docs.base44.com/developers/app-code/local-development/github](https://docs.base44.com/developers/app-code/local-development/github)
+The production build registers a service worker and precaches the app shell, icons, branding and assets so the installed app can open without the dev server.
 
-Local development: [https://docs.base44.com/developers/backend/overview/local-dev/local-development-overview](https://docs.base44.com/developers/backend/overview/local-dev/local-development-overview)
+1. Build and serve the production app:
+   ```bash
+   npm run build
+   npm run preview -- --host 127.0.0.1 --port 5173
+   ```
+2. Open the app once while the server is running so Chrome installs/updates the service worker and caches the files.
+3. Stop the server. The installed app should now open offline using local browser storage.
 
-Support: [https://app.base44.com/support](https://app.base44.com/support)
-# circuit-draft-hvac
-# wiring-diagram-builder
+Notes:
+- Offline installation requires **HTTPS or `http://localhost`**; service workers are not available on plain `http://` LAN/IP addresses.
+- `base44 dev` / `npm run dev` do not precache the development bundle for offline use; use the built app for offline mode.
+- Diagrams are still stored in this browser’s localStorage when the Base44 backend is unavailable.
 
+## Sync changes back to Base44
 
+1. Ensure this repo has a Git remote and push your changes.
+2. Open the dashboard: `base44 dashboard open`
+3. Click **Publish** in the dashboard (per your workflow).
+
+## Scripts (reference)
+
+- `npm install` — install dependencies
+- `npm run lint` — ESLint (if configured)
+- `npm run build` — production build (Vite)
+
+Prefer `base44 dev` for the full local experience.
+
+## Docs & support
+
+- GitHub/local dev (Base44): https://docs.base44.com/developers/app-code/local-development/github
+- Local development overview: https://docs.base44.com/developers/backend/overview/local-dev/local-development-overview
+- Support: https://app.base44.com/support

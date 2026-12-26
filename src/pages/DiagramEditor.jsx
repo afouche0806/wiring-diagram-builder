@@ -1,29 +1,132 @@
-import React, { useEffect, useRef, useState, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { base44 } from '@/api/base44Client';
-import { componentMap, terminalPos, NODE_W, NODE_H } from '@/components/diagram/componentLibrary';
-import { routeWire, pointsToPath, occupyPath } from '@/components/diagram/wireRouter';
+import { getDiagram, createDiagram, updateDiagram } from '@/lib/diagramStore';
+import { componentMap, terminalPos, nodeSize, normalizeRotation } from '@/components/diagram/componentLibrary';
+import { routeWire, pointsToPathSmooth, occupyPath } from '@/components/diagram/wireRouter';
 import ComponentPalette from '@/components/diagram/ComponentPalette';
 import DiagramNode from '@/components/diagram/DiagramNode';
 import Wire from '@/components/diagram/Wire';
 import TextLabel from '@/components/diagram/TextLabel';
 import Toolbar from '@/components/diagram/Toolbar';
 import ZoomControls from '@/components/diagram/ZoomControls';
+import DiagramFooter, { getFooterRect } from '@/components/diagram/DiagramFooter';
+import DiagramInfoDialog from '@/components/diagram/DiagramInfoDialog';
+import { getDefaultPipeStyle, getPipeStyle } from '@/components/diagram/WireColorPicker';
 import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 
 const CANVAS_W = 3000;
 const CANVAS_H = 2000;
+const SNAP_GRID = 24;
+const VIEW_MARGIN = 48;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 3;
+const ZOOM_STEP = 0.15;
 
 const uid = () => Math.random().toString(36).slice(2, 10);
+const DEFAULT_TITLES = {
+  layout: 'Untitled refrigeration layout',
+  plumbing: 'Untitled plumbing diagram'
+};
+const defaultTitleFor = (category) => DEFAULT_TITLES[category] || 'Untitled diagram';
 
-export default function DiagramEditor() {
+const normalizeDiagramInfo = (raw) => ({
+  diagramInfo: typeof raw?.diagramInfo === 'string' ? raw.diagramInfo : '',
+  companyName: typeof raw?.companyName === 'string' ? raw.companyName : '',
+  companyDetails: typeof raw?.companyDetails === 'string' ? raw.companyDetails : '',
+  contactNo: typeof raw?.contactNo === 'string' ? raw.contactNo : '',
+  logo: typeof raw?.logo === 'string' ? raw.logo : ''
+});
+const emptyDiagramInfo = () => normalizeDiagramInfo({});
+
+const getBoundsWithFooter = (contentBounds, info, title) => {
+  if (!contentBounds) return null;
+  const footer = getFooterRect(contentBounds, info, title);
+  const minX = Math.min(contentBounds.minX, footer.left);
+  const minY = Math.min(contentBounds.minY, footer.top);
+  const maxX = Math.max(contentBounds.maxX, footer.left + footer.width);
+  const maxY = Math.max(contentBounds.maxY, footer.top + footer.height);
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2
+  };
+};
+
+const snapToGrid = (v, step = SNAP_GRID) => Math.round(v / step) * step;
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const clampZoom = (z) => clamp(z, MIN_ZOOM, MAX_ZOOM);
+
+const getLayout = (zoomLevel, viewportWidth, viewportHeight) => {
+  const scaledW = CANVAS_W * zoomLevel;
+  const scaledH = CANVAS_H * zoomLevel;
+  const contentW = Math.max(scaledW + VIEW_MARGIN * 2, viewportWidth);
+  const contentH = Math.max(scaledH + VIEW_MARGIN * 2, viewportHeight);
+  return {
+    scaledW,
+    scaledH,
+    contentW,
+    contentH,
+    offsetX: (contentW - scaledW) / 2,
+    offsetY: (contentH - scaledH) / 2
+  };
+};
+
+const getContentBounds = (nodes, lines, labels) => {
+  if (!nodes.length && !lines.length && !labels.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const node of nodes) {
+    const { w, h } = nodeSize(componentMap[node.type], node.rotation);
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x + w);
+    maxY = Math.max(maxY, node.y + h);
+  }
+  for (const line of lines) {
+    minX = Math.min(minX, line.x1, line.x2);
+    minY = Math.min(minY, line.y1, line.y2);
+    maxX = Math.max(maxX, line.x1, line.x2);
+    maxY = Math.max(maxY, line.y1, line.y2);
+  }
+  for (const label of labels) {
+    const labelW = Math.min(240, Math.max(24, (label.text?.length || 0) * 7 + 8));
+    minX = Math.min(minX, label.x);
+    minY = Math.min(minY, label.y);
+    maxX = Math.max(maxX, label.x + labelW);
+    maxY = Math.max(maxY, label.y + 24);
+  }
+
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2
+  };
+};
+
+export default function DiagramEditor({ initialCategory = 'hvac' }) {
   const { diagramId } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
 
-  const [title, setTitle] = useState('Untitled diagram');
-  const [category, setCategory] = useState('hvac');
+  const [title, setTitle] = useState(defaultTitleFor(initialCategory));
+  const [category, setCategory] = useState(initialCategory);
+  const [isTemplate, setIsTemplate] = useState(false);
+  const [diagramInfo, setDiagramInfo] = useState(emptyDiagramInfo);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [nodes, setNodes] = useState([]);
   const [wires, setWires] = useState([]);
   const [lines, setLines] = useState([]);
@@ -41,11 +144,30 @@ export default function DiagramEditor() {
   const [loading, setLoading] = useState(!!diagramId);
   const [zoom, setZoom] = useState(1);
   const [wireColor, setWireColor] = useState('#ef4444');
+  const [pipeStyle, setPipeStyle] = useState(() => getDefaultPipeStyle(initialCategory === 'plumbing' ? 'plumbing' : 'layout'));
+  const [pipeColor, setPipeColor] = useState('');
+  const layoutMode = category === 'layout';
+  const plumbingMode = category === 'plumbing';
+  const pipeMode = plumbingMode ? 'plumbing' : layoutMode ? 'layout' : null;
+  const editorMode = plumbingMode ? 'plumbing' : layoutMode ? 'layout' : 'wiring';
   const [removing, setRemoving] = useState(false);
   const [linePreview, setLinePreview] = useState(null);
+  const [panMode, setPanMode] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const [partsOpen, setPartsOpen] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const lineDraftRef = useRef(null);
 
   const canvasRef = useRef(null);
+  const viewportRef = useRef(null);
+  const renderedZoomRef = useRef(1);
+  const zoomRef = useRef(1);
+  const pendingViewRef = useRef(null);
+  const initialViewRef = useRef(null);
+  const spaceHeldRef = useRef(false);
+  const viewApiRef = useRef({});
+  const panSessionRef = useRef(null);
 
   const [history, setHistory] = useState([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -86,33 +208,313 @@ export default function DiagramEditor() {
       return;
     }
     setLoading(true);
-    base44.entities.WiringDiagram.get(diagramId)
+    getDiagram(diagramId)
       .then((d) => {
         setTitle(d.title || 'Untitled diagram');
         setCategory(d.category || 'hvac');
+        setIsTemplate(Boolean(d.is_template));
+        setPipeStyle(getDefaultPipeStyle(d.category === 'plumbing' ? 'plumbing' : 'layout'));
         try {
           const parsed = JSON.parse(d.diagram_data || '{"nodes":[],"wires":[],"lines":[]}');
           setNodes(parsed.nodes || []);
           setWires(parsed.wires || []);
           setLines(parsed.lines || []);
           setLabels(parsed.labels || []);
+          setDiagramInfo(normalizeDiagramInfo(parsed.info));
           saveToHistory(parsed.nodes || [], parsed.wires || [], parsed.lines || [], parsed.labels || []);
         } catch {
           setNodes([]);
           setWires([]);
           setLines([]);
+          setLabels([]);
+          setDiagramInfo(emptyDiagramInfo());
           saveToHistory([], [], [], []);
         }
       })
+      .catch((err) => {
+        toast({ title: 'Could not load diagram', description: err.message, variant: 'destructive' });
+      })
       .finally(() => setLoading(false));
   }, [diagramId]);
+
+  // ---- Viewport helpers: fit, centre, pointer zoom and panning ----
+  const getEffectiveView = (vp) => {
+    const pending = pendingViewRef.current;
+    return {
+      zoom: pending?.zoom ?? renderedZoomRef.current,
+      left: pending?.left ?? vp.scrollLeft,
+      top: pending?.top ?? vp.scrollTop
+    };
+  };
+
+  const applyView = (nextZoom, left, top) => {
+    const vp = viewportRef.current;
+    const nz = clampZoom(nextZoom);
+    if (!vp) {
+      zoomRef.current = nz;
+      setZoom(nz);
+      return;
+    }
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const nextLayout = getLayout(nz, vw, vh);
+    const target = {
+      zoom: nz,
+      left: clamp(left, 0, Math.max(0, nextLayout.contentW - vw)),
+      top: clamp(top, 0, Math.max(0, nextLayout.contentH - vh))
+    };
+    zoomRef.current = nz;
+    if (nz === renderedZoomRef.current) {
+      pendingViewRef.current = null;
+      vp.scrollLeft = target.left;
+      vp.scrollTop = target.top;
+      setZoom(nz);
+    } else {
+      pendingViewRef.current = target;
+      setZoom(nz);
+    }
+  };
+
+  const zoomAt = (nextZoom, clientX, clientY) => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const rect = vp.getBoundingClientRect();
+    const anchorX = (clientX ?? rect.left + vw / 2) - rect.left;
+    const anchorY = (clientY ?? rect.top + vh / 2) - rect.top;
+    const state = getEffectiveView(vp);
+    const oldLayout = getLayout(state.zoom, vw, vh);
+    const logicalX = (state.left + anchorX - oldLayout.offsetX) / state.zoom;
+    const logicalY = (state.top + anchorY - oldLayout.offsetY) / state.zoom;
+    const nz = clampZoom(nextZoom);
+    const nextLayout = getLayout(nz, vw, vh);
+    applyView(nz, logicalX * nz + nextLayout.offsetX - anchorX, logicalY * nz + nextLayout.offsetY - anchorY);
+  };
+
+  const centerOnPoint = (targetZoom, logicalX, logicalY) => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const nz = clampZoom(targetZoom);
+    const layout = getLayout(nz, vw, vh);
+    applyView(nz, logicalX * nz + layout.offsetX - vw / 2, logicalY * nz + layout.offsetY - vh / 2);
+  };
+
+  const fitView = () => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    const contentBounds = getContentBounds(nodes, lines, labels);
+    if (!contentBounds) {
+      const nz = clampZoom(Math.min((vw - VIEW_MARGIN * 2) / CANVAS_W, (vh - VIEW_MARGIN * 2) / CANVAS_H));
+      centerOnPoint(nz, CANVAS_W / 2, CANVAS_H / 2);
+      return;
+    }
+    const bounds = getBoundsWithFooter(contentBounds, diagramInfo, title);
+    const padding = 48;
+    const nz = clampZoom(Math.min((vw - padding * 2) / bounds.width, (vh - padding * 2) / bounds.height, 1.25));
+    centerOnPoint(nz, bounds.centerX, bounds.centerY);
+  };
+
+  const centerView = () => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const state = getEffectiveView(vp);
+    const contentBounds = getContentBounds(nodes, lines, labels);
+    const bounds = getBoundsWithFooter(contentBounds, diagramInfo, title);
+    if (bounds) centerOnPoint(state.zoom, bounds.centerX, bounds.centerY);
+    else centerOnPoint(state.zoom, CANVAS_W / 2, CANVAS_H / 2);
+  };
+
+  const resetZoom = () => zoomAt(1);
+  const zoomBy = (delta) => zoomAt(zoomRef.current + delta);
+
+  viewApiRef.current = { getEffectiveView, applyView, zoomAt, cancelDrag: () => setDragging(null) };
+
+  useLayoutEffect(() => {
+    renderedZoomRef.current = zoom;
+    const vp = viewportRef.current;
+    const pending = pendingViewRef.current;
+    if (vp && pending && pending.zoom === zoom) {
+      vp.scrollLeft = pending.left;
+      vp.scrollTop = pending.top;
+      pendingViewRef.current = null;
+    }
+  }, [zoom, viewportSize]);
+
+  // Measure the scroll viewport and keep layout in sync with resizes.
+  useEffect(() => {
+    if (loading) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const updateSize = () => {
+      setViewportSize((prev) => {
+        const width = vp.clientWidth;
+        const height = vp.clientHeight;
+        return prev.width === width && prev.height === height ? prev : { width, height };
+      });
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(vp);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, [loading]);
+
+  // On open: fit saved diagrams to their contents, or centre a new blank sheet at 100%.
+  useEffect(() => {
+    if (loading || viewportSize.width === 0) return;
+    const key = diagramId || 'new';
+    if (initialViewRef.current === key) return;
+    const frame = requestAnimationFrame(() => {
+      initialViewRef.current = key;
+      const bounds = getContentBounds(nodes, lines, labels);
+      if (bounds) fitView();
+      else centerOnPoint(1, CANVAS_W / 2, CANVAS_H / 2);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [loading, viewportSize.width, viewportSize.height, diagramId, nodes, lines, labels]);
+
+  // Ctrl/Cmd + wheel zoom, and two-finger pinch zoom/pan on touch screens.
+  useEffect(() => {
+    if (loading) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+
+    const onWheel = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      const api = viewApiRef.current;
+      api.zoomAt(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+
+    let pinch = null;
+    const getPinch = (touches) => {
+      const [a, b] = touches;
+      return {
+        distance: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1,
+        x: (a.clientX + b.clientX) / 2,
+        y: (a.clientY + b.clientY) / 2
+      };
+    };
+    const onTouchStart = (e) => {
+      if (e.touches.length !== 2) return;
+      const api = viewApiRef.current;
+      api.cancelDrag?.();
+      const vpRect = vp.getBoundingClientRect();
+      const point = getPinch(e.touches);
+      const state = api.getEffectiveView(vp);
+      const layout = getLayout(state.zoom, vp.clientWidth, vp.clientHeight);
+      pinch = {
+        startDistance: point.distance,
+        startZoom: state.zoom,
+        logicalX: (state.left + point.x - vpRect.left - layout.offsetX) / state.zoom,
+        logicalY: (state.top + point.y - vpRect.top - layout.offsetY) / state.zoom
+      };
+      if (e.cancelable) e.preventDefault();
+    };
+    const onTouchMove = (e) => {
+      if (!pinch || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const point = getPinch(e.touches);
+      const vpRect = vp.getBoundingClientRect();
+      const nz = clampZoom(pinch.startZoom * (point.distance / pinch.startDistance));
+      const layout = getLayout(nz, vp.clientWidth, vp.clientHeight);
+      viewApiRef.current.applyView(
+        nz,
+        pinch.logicalX * nz + layout.offsetX - (point.x - vpRect.left),
+        pinch.logicalY * nz + layout.offsetY - (point.y - vpRect.top)
+      );
+    };
+    const onTouchEnd = (e) => {
+      if (e.touches.length < 2) pinch = null;
+    };
+
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    vp.addEventListener('touchstart', onTouchStart, { passive: false });
+    vp.addEventListener('touchmove', onTouchMove, { passive: false });
+    vp.addEventListener('touchend', onTouchEnd);
+    vp.addEventListener('touchcancel', onTouchEnd);
+    return () => {
+      vp.removeEventListener('wheel', onWheel);
+      vp.removeEventListener('touchstart', onTouchStart);
+      vp.removeEventListener('touchmove', onTouchMove);
+      vp.removeEventListener('touchend', onTouchEnd);
+      vp.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [loading]);
+
+  // Hold Space to pan with the mouse, regardless of the active tool.
+  useEffect(() => {
+    const isInteractive = (target) => !!target?.closest?.('input, textarea, select, button, [contenteditable="true"]');
+    const onKeyDown = (e) => {
+      if (e.code !== 'Space' || isInteractive(e.target)) return;
+      e.preventDefault();
+      if (!spaceHeldRef.current) {
+        spaceHeldRef.current = true;
+        setSpacePressed(true);
+      }
+    };
+    const onKeyUp = (e) => {
+      if (e.code !== 'Space') return;
+      spaceHeldRef.current = false;
+      setSpacePressed(false);
+    };
+    const clearSpace = () => {
+      spaceHeldRef.current = false;
+      setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearSpace);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearSpace);
+    };
+  }, []);
+
+  const onViewportMouseDownCapture = (e) => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const shouldPan = e.button === 1 || (e.button === 0 && (panMode || spaceHeldRef.current));
+    if (!shouldPan) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const session = { startX: e.clientX, startY: e.clientY, left: vp.scrollLeft, top: vp.scrollTop };
+    panSessionRef.current = session;
+    setIsPanning(true);
+    const onMove = (ev) => {
+      vp.scrollLeft = session.left - (ev.clientX - session.startX);
+      vp.scrollTop = session.top - (ev.clientY - session.startY);
+    };
+    const onUp = () => {
+      panSessionRef.current = null;
+      setIsPanning(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   // Dragging a node
   useEffect(() => {
     if (!dragging) return;
     const onMove = (e) => {
-      const dx = (e.clientX - dragging.startX) / zoom;
-      const dy = (e.clientY - dragging.startY) / zoom;
+      if (e.touches && e.touches.length > 1) return;
+      if (e.touches && e.cancelable) e.preventDefault();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const dx = (clientX - dragging.startX) / zoom;
+      const dy = (clientY - dragging.startY) / zoom;
       if (dragging.kind === 'label') {
         setLabels((ls) =>
           ls.map((l) => (l.id === dragging.id ? { ...l, x: dragging.origX + dx, y: dragging.origY + dy } : l))
@@ -126,17 +528,50 @@ export default function DiagramEditor() {
           )
         );
       } else if (dragging.type === 'nodes') {
-        setNodes((ns) =>
-          ns.map((n) => (dragging.ids.includes(n.id) ? { ...n, x: dragging.origPositions[n.id].x + dx, y: dragging.origPositions[n.id].y + dy } : n))
-        );
+        setNodes((ns) => {
+          const next = ns.map((n) => ({ ...n }));
+          const candidates = new Map();
+          for (const id of dragging.ids) {
+            const n = next.find((x) => x.id === id);
+            if (!n) continue;
+            const { w, h } = nodeSize(componentMap[n.type], n.rotation);
+            const nx = clamp(snapToGrid(dragging.origPositions[n.id].x + dx, SNAP_GRID), 0, CANVAS_W - w);
+            const ny = clamp(snapToGrid(dragging.origPositions[n.id].y + dy, SNAP_GRID), 0, CANVAS_H - h);
+            candidates.set(id, { x: nx, y: ny, w, h });
+          }
+          for (const [id, c] of candidates) {
+            for (const on of next) {
+              if (dragging.ids.includes(on.id)) continue;
+              const onSize = nodeSize(componentMap[on.type], on.rotation);
+              if (rectsOverlap(c.x, c.y, c.w, c.h, on.x, on.y, onSize.w, onSize.h, 2)) return ns;
+            }
+          }
+          const cArr = Array.from(candidates.entries());
+          for (let i = 0; i < cArr.length; i++) {
+            for (let j = i + 1; j < cArr.length; j++) {
+              const ci = cArr[i][1], cj = cArr[j][1];
+              if (rectsOverlap(ci.x, ci.y, ci.w, ci.h, cj.x, cj.y, cj.w, cj.h, 2)) return ns;
+            }
+          }
+          return next.map((n) => {
+            const c = candidates.get(n.id);
+            return c ? { ...n, x: c.x, y: c.y } : n;
+          });
+        });
       }
     };
     const onUp = () => setDragging(null);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('touchmove', onMove, { passive: false });
+    window.addEventListener('touchend', onUp);
+    window.addEventListener('touchcancel', onUp);
     return () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('touchmove', onMove);
+      window.removeEventListener('touchend', onUp);
+      window.removeEventListener('touchcancel', onUp);
     };
   }, [dragging, zoom]);
 
@@ -154,6 +589,13 @@ export default function DiagramEditor() {
         redo();
         return;
       }
+      if ((e.key === 'r' || e.key === 'R') && selectedNodes.size > 0) {
+        const tag = e.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+        e.preventDefault();
+        rotateSelected(e.shiftKey ? -90 : 90);
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedNodes.size > 0 || selectedWire || selectedLine || selectedLabel)) {
         const tag = e.target?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -168,11 +610,12 @@ export default function DiagramEditor() {
         setSelectedLabel(null);
         setEditingLabel(null);
         setTool(null);
+        setPanMode(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedNodes, selectedWire, selectedLine, selectedLabel, history, historyIndex]);
+  }, [selectedNodes, selectedWire, selectedLine, selectedLabel, history, historyIndex, nodes, wires, lines, labels]);
 
   const getCanvasPos = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -185,7 +628,8 @@ export default function DiagramEditor() {
     const comp = componentMap[node.type];
     const term = comp?.terminals.find((t) => t.id === termId);
     if (!term) return null;
-    const p = terminalPos(term, comp.width || NODE_W);
+    const { w, h } = nodeSize(comp, 0);
+    const p = terminalPos(term, w, h, node.rotation);
     return { x: node.x + p.x, y: node.y + p.y };
   };
 
@@ -202,7 +646,7 @@ export default function DiagramEditor() {
         if (!from || !to) return null;
         const pts = routeWire(from, fromNode, to, toNode, nodes, occupied);
         occupyPath(pts, occupied);
-        return { id: w.id, color: w.color, from, to, d: pointsToPath(pts) };
+        return { id: w.id, color: w.color, pipeStyle: w.pipeStyle, pipeColor: w.pipeColor, from, to, d: pointsToPathSmooth(pts, 6) };
       })
       .filter(Boolean);
     return { wireRoutes };
@@ -213,17 +657,17 @@ export default function DiagramEditor() {
     if (currentNodes.length === 0) return { nodes: [...currentNodes, newNode], wires: currentWires };
     const newComp = componentMap[newNode.type];
     if (!newComp) return { nodes: [...currentNodes, newNode], wires: currentWires };
-    const nw = newComp.width || NODE_W;
+    const newSize = nodeSize(newComp, 0);
     /** @type {{d: number, from: {node: string, term: string}, to: {node: string, term: string}} | null} */
     let best = null;
     currentNodes.forEach((n) => {
       const comp = componentMap[n.type];
       if (!comp) return;
-      const cw = comp.width || NODE_W;
+      const cSize = nodeSize(comp, 0);
       comp.terminals.forEach((t) => {
-        const tp = terminalPos(t, cw);
+        const tp = terminalPos(t, cSize.w, cSize.h, n.rotation);
         newComp.terminals.forEach((nt) => {
-          const np = terminalPos(nt, nw);
+          const np = terminalPos(nt, newSize.w, newSize.h, newNode.rotation);
           const d = Math.hypot(n.x + tp.x - (newNode.x + np.x), n.y + tp.y - (newNode.y + np.y));
           if (!best || d < best.d) {
             best = { d, from: { node: n.id, term: t.id }, to: { node: newNode.id, term: nt.id } };
@@ -232,14 +676,20 @@ export default function DiagramEditor() {
       });
     });
     if (best) {
-      const newWire = { id: uid(), from: best.from, to: best.to, color: wireColor };
+      const newWire = pipeMode
+        ? { id: uid(), from: best.from, to: best.to, pipeStyle, pipeColor }
+        : { id: uid(), from: best.from, to: best.to, color: wireColor };
       return { nodes: [...currentNodes, newNode], wires: [...currentWires, newWire] };
     }
     return { nodes: [...currentNodes, newNode], wires: currentWires };
   };
 
+  const rectsOverlap = (ax, ay, aw, ah, bx, by, bw, bh, pad = 2) => {
+    return ax < bx + bw - pad && ax + aw > bx + pad && ay < by + bh - pad && ay + ah > by + pad;
+  };
+
   const onCanvasMouseDown = (e) => {
-    if (!canvasRef.current.contains(e.target)) return;
+    if (!canvasRef.current.contains(e.target) || panMode) return;
     if (tool === 'text') {
       const pos = getCanvasPos(e);
       const nl = { id: uid(), x: pos.x, y: pos.y, text: '' };
@@ -262,7 +712,19 @@ export default function DiagramEditor() {
     }
     if (tool) {
       const pos = getCanvasPos(e);
-      const newNode = { id: uid(), type: tool, x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 };
+      const comp = componentMap[tool];
+      const { w, h } = nodeSize(comp);
+      const snappedX = clamp(snapToGrid(pos.x - w / 2, SNAP_GRID), 0, CANVAS_W - w);
+      const snappedY = clamp(snapToGrid(pos.y - h / 2, SNAP_GRID), 0, CANVAS_H - h);
+      const overlaps = nodes.some((n) => {
+        const ns = nodeSize(componentMap[n.type], n.rotation);
+        return rectsOverlap(snappedX, snappedY, w, h, n.x, n.y, ns.w, ns.h, 2);
+      });
+      if (overlaps) {
+        toast({ title: 'Cannot place here', description: 'Components cannot overlap. Move existing parts first.', variant: 'destructive' });
+        return;
+      }
+      const newNode = { id: uid(), type: tool, x: snappedX, y: snappedY };
       setNodes([...nodes, newNode]);
       setSelectedNodes(new Set([newNode.id]));
       setSelectedWire(null);
@@ -285,6 +747,7 @@ export default function DiagramEditor() {
 
   const onNodeBodyMouseDown = (e, node) => {
     e.stopPropagation();
+    if (panMode) return;
     if (removing) {
       setNodes((ns) => ns.filter((n) => n.id !== node.id));
       setWires((ws) => ws.filter((w) => w.from.node !== node.id && w.to.node !== node.id));
@@ -318,6 +781,35 @@ export default function DiagramEditor() {
     });
   };
 
+  const onNodeBodyTouchStart = (e, node) => {
+    if (!e.touches || e.touches.length !== 1 || panMode) return;
+    e.stopPropagation();
+    if (removing) {
+      setNodes((ns) => ns.filter((n) => n.id !== node.id));
+      setWires((ws) => ws.filter((w) => w.from.node !== node.id && w.to.node !== node.id));
+      return;
+    }
+    const touch = e.touches[0];
+    let newSelection = new Set(selectedNodes);
+    if (!newSelection.has(node.id)) {
+      newSelection = new Set([node.id]);
+    }
+    setSelectedNodes(newSelection);
+    setSelectedWire(null);
+    setDragging({
+      type: 'nodes',
+      ids: Array.from(newSelection),
+      startX: touch.clientX,
+      startY: touch.clientY,
+      origPositions: nodes.reduce((acc, n) => {
+        if (newSelection.has(n.id)) {
+          acc[n.id] = { x: n.x, y: n.y };
+        }
+        return acc;
+      }, {})
+    });
+  };
+
   const onTerminalClick = (nodeId, termId) => {
     if (!pendingTerm) {
       setPendingTerm({ node: nodeId, term: termId });
@@ -335,7 +827,9 @@ export default function DiagramEditor() {
         (w.from.node === nodeId && w.from.term === termId && w.to.node === pendingTerm.node && w.to.term === pendingTerm.term)
     );
     if (!exists) {
-      setWires((ws) => [...ws, { id: uid(), from: pendingTerm, to: { node: nodeId, term: termId }, color: wireColor }]);
+      setWires((ws) => [...ws, pipeMode
+        ? { id: uid(), from: pendingTerm, to: { node: nodeId, term: termId }, pipeStyle, pipeColor }
+        : { id: uid(), from: pendingTerm, to: { node: nodeId, term: termId }, color: wireColor }]);
     }
     setPendingTerm(null);
   };
@@ -407,6 +901,26 @@ export default function DiagramEditor() {
     setLabels((ls) => ls.map((l) => (l.id === id ? { ...l, text } : l)));
   };
 
+  const rotateSelected = (delta = 90) => {
+    if (selectedNodes.size === 0) return;
+    const nextNodes = nodes.map((n) => {
+      if (!selectedNodes.has(n.id)) return n;
+      const comp = componentMap[n.type];
+      if (!comp) return n;
+      const oldRot = normalizeRotation(n.rotation);
+      const newRot = normalizeRotation(oldRot + delta);
+      const oldSize = nodeSize(comp, oldRot);
+      const newSize = nodeSize(comp, newRot);
+      const cx = n.x + oldSize.w / 2;
+      const cy = n.y + oldSize.h / 2;
+      const nx = clamp(Math.round(cx - newSize.w / 2), 0, CANVAS_W - newSize.w);
+      const ny = clamp(Math.round(cy - newSize.h / 2), 0, CANVAS_H - newSize.h);
+      return { ...n, x: nx, y: ny, rotation: newRot };
+    });
+    setNodes(nextNodes);
+    saveToHistory(nextNodes, wires, lines, labels);
+  };
+
   const deleteSelected = () => {
     let nextNodes = nodes;
     let nextWires = wires;
@@ -436,19 +950,51 @@ export default function DiagramEditor() {
     saveToHistory(nextNodes, nextWires, nextLines, nextLabels);
   };
 
+  const serializeDiagram = (diagramTitle = title) => JSON.stringify({
+    nodes,
+    wires,
+    lines,
+    labels,
+    title: diagramTitle,
+    category,
+    mode: editorMode,
+    info: diagramInfo
+  });
+
+  const downloadJson = (filename) => {
+    const blob = new Blob([serializeDiagram()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const data = JSON.stringify({ nodes, wires, lines, labels, title, category });
-      const blob = new Blob([data], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${title.trim() || 'diagram'}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      
-      toast({ title: 'Diagram downloaded to your computer' });
+      const baseTitle = title.trim() || defaultTitleFor(category);
+      const savedTitle = isTemplate
+        ? `${baseTitle.replace(/\s*\(Template\)\s*$/, '').trim() || defaultTitleFor(category)} (Template)`
+        : baseTitle;
+      const payload = {
+        title: savedTitle,
+        category,
+        diagram_data: serializeDiagram(savedTitle),
+        archived: false,
+        is_template: isTemplate
+      };
+      if (diagramId) {
+        await updateDiagram(diagramId, payload);
+        if (savedTitle !== title) setTitle(savedTitle);
+        toast({ title: isTemplate ? 'Template updated' : 'Diagram saved' });
+      } else {
+        const rec = await createDiagram(payload);
+        if (savedTitle !== title) setTitle(savedTitle);
+        toast({ title: 'Diagram saved' });
+        if (rec?.id) navigate(`/editor/${rec.id}`, { replace: true });
+      }
     } catch (err) {
       toast({ title: 'Save failed', description: err.message, variant: 'destructive' });
     } finally {
@@ -457,20 +1003,18 @@ export default function DiagramEditor() {
   };
 
   const handleSaveAsTemplate = async () => {
-    // For now, template saving is the same as saving, 
-    // but maybe with a different name.
+    if (isTemplate) return;
     setSaving(true);
     try {
-      const data = JSON.stringify({ nodes, wires, lines, labels, title, category });
-      const blob = new Blob([data], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${(title.trim() || 'diagram')}-template.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      
-      toast({ title: 'Template downloaded' });
+      const templateTitle = `${title.trim() || defaultTitleFor(category)} (Template)`;
+      await createDiagram({
+        title: templateTitle,
+        category,
+        diagram_data: serializeDiagram(templateTitle),
+        is_template: true,
+        archived: false
+      });
+      toast({ title: 'Template saved', description: `"${templateTitle}" is now available on the dashboard.` });
     } catch (err) {
       toast({ title: 'Template save failed', description: err.message, variant: 'destructive' });
     } finally {
@@ -478,7 +1022,85 @@ export default function DiagramEditor() {
     }
   };
 
+  const handleDownloadJson = () => {
+    try {
+      downloadJson(`${title.trim() || 'diagram'}.json`);
+      toast({ title: 'Diagram downloaded to your computer' });
+    } catch (err) {
+      toast({ title: 'Download failed', description: err.message, variant: 'destructive' });
+    }
+  };
+
+  const closePartsIfNarrow = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) setPartsOpen(false);
+  };
+
+  const handleCategoryChange = (nextCategory) => {
+    if (nextCategory === category) return;
+    setCategory(nextCategory);
+    setTool(null);
+    setPendingTerm(null);
+    if (nextCategory === 'plumbing' || nextCategory === 'layout') {
+      setPipeStyle(getDefaultPipeStyle(nextCategory));
+    }
+  };
+
+  const handleSelectTool = (nextTool) => {
+    setTool(nextTool);
+    setRemoving(false);
+    setPanMode(false);
+    closePartsIfNarrow();
+  };
+
+  const handleToggleRemove = () => {
+    setTool(null);
+    setRemoving((prev) => !prev);
+    setPanMode(false);
+    closePartsIfNarrow();
+  };
+
+  const handleTogglePan = () => {
+    setPanMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setTool(null);
+        setRemoving(false);
+        setPendingTerm(null);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleParts = () => setPartsOpen((open) => !open);
+
+  let hintText = plumbingMode
+    ? 'Place plumbing fixtures and fittings, then click two matching ports to connect a pipe. Choose hot, cold, waste, vent or gas pipe in the toolbar.'
+    : layoutMode
+      ? 'Place refrigeration equipment, then click two matching ports to connect a pipe. Choose the pipe type and colour in the toolbar.'
+      : 'Select a part in the Parts panel, then click the canvas to place it. Drag to move (snaps to grid). Click terminals to wire.';
+  if (pendingTerm) {
+    hintText = pipeMode ? 'Click another port to connect the pipe — Esc to cancel.' : 'Click another terminal to connect — Esc to cancel.';
+  } else if (removing) {
+    hintText = 'Remove mode: click a component or wire to delete it. Click “Remove Parts” again to exit.';
+  } else if (panMode || spacePressed) {
+    hintText = 'Pan mode: drag the canvas to move around. Release Space or turn off the Hand tool to return to editing.';
+  } else if (tool === 'line') {
+    hintText = 'Draw line: drag on the canvas (routes around components). Choose a color in the Parts panel.';
+  } else if (tool === 'text') {
+    hintText = 'Click the canvas to add a text label. Double-click a label to edit it.';
+  } else if (tool) {
+    hintText = `Placing ${componentMap[tool]?.label || 'part'} — click the canvas to drop (snaps to grid).`;
+  } else if (selectedNodes.size > 0) {
+    hintText = 'Drag to move. Press R to rotate 90° (Shift+R rotates back).';
+  }
+
+  const layout = getLayout(zoom, viewportSize.width, viewportSize.height);
+  const gridSize = zoom < 0.55 ? SNAP_GRID * 4 : SNAP_GRID;
+  const gridColor = zoom < 0.55 ? '#dbe3ec' : '#e2e8f0';
+
   const hasSelection = !!(selectedNodes.size > 0 || selectedWire || selectedLine || selectedLabel);
+  const contentBounds = useMemo(() => getContentBounds(nodes, lines, labels), [nodes, lines, labels]);
+  const footerRect = getFooterRect(contentBounds, diagramInfo, title);
 
   if (loading) return (
     <div className="flex h-screen items-center justify-center">
@@ -492,124 +1114,180 @@ export default function DiagramEditor() {
         title={title}
         category={category}
         onTitleChange={setTitle}
-        onCategoryChange={setCategory}
+        onCategoryChange={handleCategoryChange}
         onBack={() => navigate('/')}
         onSave={handleSave}
         onSaveAsTemplate={handleSaveAsTemplate}
+        onDownloadJson={handleDownloadJson}
         onDeleteSelected={deleteSelected}
+        onRotateSelected={() => rotateSelected(90)}
+        hasSelectedNodes={selectedNodes.size > 0}
         hasSelection={hasSelection}
         saving={saving}
+        isTemplate={isTemplate}
         canvasRef={canvasRef}
         nodes={nodes}
+        labels={labels}
         lines={lines}
         onUndo={undo}
         onRedo={redo}
         canUndo={historyIndex > 0}
         canRedo={historyIndex < history.length - 1}
+        partsOpen={partsOpen}
+        onToggleParts={handleToggleParts}
+        removing={removing}
+        onToggleRemove={handleToggleRemove}
+        wireColor={wireColor}
+        onWireColorChange={setWireColor}
+        pipeMode={pipeMode}
+        pipeStyle={pipeStyle}
+        onPipeStyleChange={setPipeStyle}
+        pipeColor={pipeColor}
+        onPipeColorChange={setPipeColor}
+        info={diagramInfo}
+        onOpenDiagramInfo={() => setInfoOpen(true)}
       />
 
-      <div className="relative flex flex-1 overflow-hidden">
-        <ComponentPalette tool={tool} setTool={setTool} wireColor={wireColor} setWireColor={setWireColor} removing={removing} setRemoving={setRemoving} />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <ComponentPalette
+          tool={tool}
+          removing={removing}
+          partsOpen={partsOpen}
+          panMode={panMode}
+          layoutMode={layoutMode}
+          plumbingMode={plumbingMode}
+          onClose={() => setPartsOpen(false)}
+          onSelectTool={handleSelectTool}
+        />
 
-        <div className="relative flex-1 overflow-auto">
-          {/* hint bar */}
-          <div className="pointer-events-none sticky top-0 z-20 flex justify-center">
-            <div className="pointer-events-auto mt-2 rounded-full bg-slate-900/90 px-3 py-1 text-[11px] font-medium text-white shadow">
-              {pendingTerm
-                ? 'Click another terminal to connect — Esc to cancel'
-                : removing
-                ? 'Remove mode — click a part or wire to delete it. Click "Remove Parts" again to exit.'
-                : tool === 'line'
-                ? 'Draw a line — drag on the canvas; lines route around parts automatically. Pick the color below the palette.'
-                : tool === 'text'
-                ? 'Click the canvas to add a text label. Double-click a label to edit it later.'
-                : tool
-                ? `Placing ${componentMap[tool]?.label} — click the canvas`
-                : 'Click a part in the palette, then click the canvas. Drag parts to move. Click terminals to wire.'}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div
+            ref={viewportRef}
+            onMouseDownCapture={onViewportMouseDownCapture}
+            className={cn(
+              "relative flex-1 overflow-auto overscroll-contain bg-slate-200/70",
+              (panMode || spacePressed) && "cursor-grab [&_*]:cursor-grab",
+              isPanning && "cursor-grabbing select-none [&_*]:cursor-grabbing"
+            )}
+          >
+            <div className="relative overflow-hidden" style={{ width: layout.contentW, height: layout.contentH }}>
+              <div
+                ref={canvasRef}
+                onMouseDown={onCanvasMouseDown}
+                onMouseMove={onCanvasMouseMove}
+                className={cn('absolute', tool && !panMode && 'cursor-crosshair')}
+                style={{
+                  left: layout.offsetX,
+                  top: layout.offsetY,
+                  width: CANVAS_W,
+                  height: CANVAS_H,
+                  transform: `scale(${zoom})`,
+                  transformOrigin: '0 0',
+                  backgroundColor: '#ffffff',
+                  backgroundImage:
+                    `linear-gradient(${gridColor} 1px, transparent 1px), linear-gradient(90deg, ${gridColor} 1px, transparent 1px)`,
+                  backgroundSize: `${gridSize}px ${gridSize}px`,
+                  boxShadow: '0 0 0 1px rgba(148, 163, 184, 0.5), 0 18px 45px -22px rgba(15, 23, 42, 0.45)'
+                }}
+              >
+                <svg className="absolute inset-0" width={CANVAS_W} height={CANVAS_H} style={{ overflow: 'visible' }}>
+                  <defs>
+                    <pattern id="wire-earth" patternUnits="userSpaceOnUse" width="8" height="8" patternTransform="rotate(45)">
+                      <rect width="8" height="8" fill="#16a34a" />
+                      <rect width="4" height="8" fill="#facc15" />
+                    </pattern>
+                  </defs>
+                  <rect x={0} y={0} width={CANVAS_W} height={CANVAS_H} fill="none" pointerEvents="all" />
+                  {wireRoutes.map((r) => (
+                    <Wire
+                      key={r.id}
+                      d={r.d}
+                      from={r.from}
+                      to={r.to}
+                      selected={selectedWire === r.id}
+                      color={r.color}
+                      pipeStyle={r.pipeStyle}
+                      pipeColor={r.pipeColor}
+                      onClick={(e) => onWireClick(e, r.id)}
+                    />
+                  ))}
+                  {pendingTerm &&
+                    (() => {
+                      const from = getTerminalAbs(pendingTerm.node, pendingTerm.term);
+                      if (!from) return null;
+                      const previewPipe = pipeMode ? getPipeStyle(pipeStyle) : null;
+                      const previewColor = previewPipe ? (pipeColor || previewPipe.color) : wireColor === 'earth' ? 'url(#wire-earth)' : wireColor;
+                      return (
+                        <path
+                          d={`M ${from.x} ${from.y} L ${mousePos.x} ${mousePos.y}`}
+                          fill="none"
+                          stroke={previewColor}
+                          strokeWidth={previewPipe ? previewPipe.width : 2}
+                          strokeDasharray={previewPipe?.dash || '5 4'}
+                        />
+                      );
+                    })()}
+                </svg>
+
+                {nodes.map((node) => (
+                  <DiagramNode
+                    key={node.id}
+                    node={node}
+                    selected={selectedNodes.has(node.id)}
+                    pendingTerm={pendingTerm}
+                    removing={removing}
+                    panMode={panMode}
+                    onBodyMouseDown={(e) => onNodeBodyMouseDown(e, node)}
+                    onBodyTouchStart={(e) => onNodeBodyTouchStart(e, node)}
+                    onTerminalClick={onTerminalClick}
+                  />
+                ))}
+
+                {labels.map((label) => (
+                  <TextLabel
+                    key={label.id}
+                    label={label}
+                    selected={selectedLabel === label.id}
+                    editing={editingLabel === label.id}
+                    removing={removing}
+                    onBodyMouseDown={onLabelBodyMouseDown}
+                    onEdit={startLabelEdit}
+                    onEndEdit={endLabelEdit}
+                    onTextChange={onLabelTextChange}
+                  />
+                ))}
+
+                <DiagramFooter info={diagramInfo} title={title} rect={footerRect} onOpenInfo={() => setInfoOpen(true)} />
+              </div>
             </div>
           </div>
 
-          <div style={{ width: CANVAS_W * zoom, height: CANVAS_H * zoom }}>
-          <div
-            ref={canvasRef}
-            onMouseDown={onCanvasMouseDown}
-            onMouseMove={onCanvasMouseMove}
-            className={cn('relative', tool && 'cursor-crosshair')}
-            style={{
-              width: CANVAS_W,
-              height: CANVAS_H,
-              transform: `scale(${zoom})`,
-              transformOrigin: '0 0',
-              backgroundImage:
-                'linear-gradient(#e2e8f0 1px, transparent 1px), linear-gradient(90deg, #e2e8f0 1px, transparent 1px)',
-              backgroundSize: '24px 24px'
-            }}
-          >
-            <svg className="absolute inset-0" width={CANVAS_W} height={CANVAS_H} style={{ overflow: 'visible' }}>
-              <defs>
-                <pattern id="wire-earth" patternUnits="userSpaceOnUse" width="8" height="8" patternTransform="rotate(45)">
-                  <rect width="8" height="8" fill="#16a34a" />
-                  <rect width="4" height="8" fill="#facc15" />
-                </pattern>
-              </defs>
-              <rect x={0} y={0} width={CANVAS_W} height={CANVAS_H} fill="none" pointerEvents="all" />
-              {wireRoutes.map((r) => (
-                <Wire
-                  key={r.id}
-                  d={r.d}
-                  from={r.from}
-                  to={r.to}
-                  selected={selectedWire === r.id}
-                  color={r.color}
-                  onClick={(e) => onWireClick(e, r.id)}
-                />
-              ))}
-              {pendingTerm &&
-                (() => {
-                  const from = getTerminalAbs(pendingTerm.node, pendingTerm.term);
-                  if (!from) return null;
-                  return (
-                    <path
-                      d={`M ${from.x} ${from.y} L ${mousePos.x} ${mousePos.y}`}
-                      fill="none"
-                      stroke={wireColor === 'earth' ? 'url(#wire-earth)' : wireColor}
-                      strokeWidth={2}
-                      strokeDasharray="5 4"
-                    />
-                  );
-                })()}
-            </svg>
-
-            {nodes.map((node) => (
-              <DiagramNode
-                key={node.id}
-                node={node}
-                selected={selectedNodes.has(node.id)}
-                pendingTerm={pendingTerm}
-                removing={removing}
-                onBodyMouseDown={(e) => onNodeBodyMouseDown(e, node)}
-                onTerminalClick={onTerminalClick}
+          <div className="flex flex-col-reverse gap-1.5 border-t border-slate-200 bg-white px-3 py-2 sm:flex-row sm:items-center sm:gap-3">
+            <p className="min-w-0 flex-1 text-[11px] font-medium leading-snug text-slate-600" title={hintText}>
+              {hintText}
+            </p>
+            <div className="flex shrink-0 justify-center sm:justify-end">
+              <ZoomControls
+                zoom={zoom}
+                onZoomOut={() => zoomBy(-ZOOM_STEP)}
+                onZoomIn={() => zoomBy(ZOOM_STEP)}
+                onResetZoom={resetZoom}
+                onFit={fitView}
+                onCenter={centerView}
+                panMode={panMode}
+                onTogglePan={handleTogglePan}
               />
-            ))}
-
-            {labels.map((label) => (
-              <TextLabel
-                key={label.id}
-                label={label}
-                selected={selectedLabel === label.id}
-                editing={editingLabel === label.id}
-                removing={removing}
-                onBodyMouseDown={onLabelBodyMouseDown}
-                onEdit={startLabelEdit}
-                onEndEdit={endLabelEdit}
-                onTextChange={onLabelTextChange}
-              />
-            ))}
-          </div>
+            </div>
           </div>
         </div>
-        <ZoomControls zoom={zoom} setZoom={setZoom} />
       </div>
+
+      <DiagramInfoDialog
+        open={infoOpen}
+        onOpenChange={setInfoOpen}
+        info={diagramInfo}
+        onChange={setDiagramInfo}
+      />
     </div>
   );
 }
