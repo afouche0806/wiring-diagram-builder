@@ -6,9 +6,10 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
-  build:
+  build-linux:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout code
@@ -44,8 +45,60 @@ jobs:
       - name: Build Tauri App
         run: npx tauri build
 
-      - name: Upload artifacts
+      - name: Upload desktop artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: app-bundle
+          name: app-bundle-linux
           path: src-tauri/target/release/bundle/
+
+  build-android:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-37" \
+            "build-tools;37.0.0" \
+            "ndk;29.0.13846066"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Build frontend web app
+        run: npm run build
+
+      - name: Initialize Android project
+        run: npx tauri android init --ci
+
+      - name: Build Android APK
+        run: npx tauri android build --debug --apk --target aarch64 --ci
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-apk-android
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk

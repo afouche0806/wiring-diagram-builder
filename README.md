@@ -56,18 +56,25 @@ base44 dev --remote
 
 The production build registers a service worker and precaches the app shell, icons, branding and assets so the installed app can open without the dev server.
 
-1. Build and serve the production app:
+1. Build and serve the production app on the **same origin** you installed the PWA from (use `localhost`, not `127.0.0.1`, if that is what the installed app uses):
    ```bash
    npm run build
-   npm run preview -- --host 127.0.0.1 --port 5173
+   npm run preview -- --host localhost --port 5173
    ```
-2. Open the app once while the server is running so Chrome installs/updates the service worker and caches the files.
+2. Open `http://localhost:5173` (or launch the installed app) once while the server is running and wait for it to finish loading, so Chrome installs/activates the service worker and caches the files. You can verify in DevTools console:
+   ```js
+   navigator.serviceWorker.ready.then((r) => console.log(r.active?.state))
+   ```
+   It must log `activated`, and DevTools → Application → Service Workers should show `/sw.js` activated.
 3. Stop the server. The installed app should now open offline using local browser storage.
 
 Notes:
+- The installed app is only a shortcut to its origin. `base44 dev` / `npm run dev` serve the development bundle and do **not** register a service worker, so an app installed from the dev server will always fail once that server stops. Open it once from the production preview on the same origin to install the offline cache (or uninstall/reinstall it from the preview).
+- `localhost` and `127.0.0.1` are different origins, and each has its own service worker and localStorage data. Use the same host and port as the installed app.
 - Offline installation requires **HTTPS or `http://localhost`**; service workers are not available on plain `http://` LAN/IP addresses.
-- `base44 dev` / `npm run dev` do not precache the development bundle for offline use; use the built app for offline mode.
 - Diagrams are still stored in this browser’s localStorage when the Base44 backend is unavailable.
+- For a native desktop/mobile app that never needs a server, use a Tauri **build** (`npx tauri build` or `npx tauri android build --apk`) — these embed `dist`. Only `tauri dev` / `tauri android dev` need the dev server at `http://localhost:5173`.
+- GitHub Actions builds a Linux bundle and an Android APK (download under the workflow run’s **Artifacts**); the APK can be installed directly on Android with no server needed.
 
 ## Sync changes back to Base44
 
